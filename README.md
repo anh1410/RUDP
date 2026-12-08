@@ -4,6 +4,8 @@ A reliable file transfer protocol I built on top of UDP, in C.
 
 UDP doesn't care if packets get lost, duplicated or corrupted. I wanted to understand how TCP actually deals with that, so I tried building the main pieces myself.
 
+**Try the interactive simulator:** https://anh1410.github.io/RUDP/ (watch packets get lost and recovered, or drop them yourself)
+
 ## What it does
 
 - Handshake, sequence numbers and ACKs

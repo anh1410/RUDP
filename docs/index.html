@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RUDP: reliable transport over an unreliable network</title>
+<meta name="description" content="An interactive simulation of RUDP, a reliable file transfer protocol built on UDP: handshake, CRC-32 checksums, acknowledgements, a selective-repeat sliding window, adaptive timeouts and fast retransmit.">
+<style>
+  :root {
+    --bg: #0f1115; --surface: #15181e; --hair: #262a33; --hair2: #1d2027;
+    --text: #e8e6e1; --muted: #8a8f98; --faint: #5b616b;
+    --data: #7aa2f7; --ack: #9ece6a; --retx: #e0af68; --fast: #bb9af7; --bad: #f7768e; --buf: #7dcfff; --win: #e0af68;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); }
+  a { color: var(--text); text-decoration-color: var(--faint); text-underline-offset: 3px; }
+  a:hover { text-decoration-color: var(--text); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 56px 24px 64px; }
+
+  .eyebrow { font: 600 11px/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+  h1 { font: 400 40px/1.15 var(--serif); letter-spacing: -0.01em; margin: 14px 0 12px; }
+  .lede { color: var(--muted); max-width: 640px; margin: 0; font-size: 16px; }
+
+  .stage { position: relative; margin-top: 40px; border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair); }
+  canvas { display: block; width: 100%; height: 380px; }
+  .done { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(15,17,21,.84); backdrop-filter: blur(2px); text-align: center; padding: 0 24px; }
+  .done.show { display: flex; animation: fade .5s ease; }
+  .done h2 { font: 400 28px/1.2 var(--serif); margin: 0 0 8px; }
+  .done p { color: var(--muted); margin: 0 auto 18px; font-size: 14px; max-width: 460px; }
+  @keyframes fade { from { opacity: 0; } }
+
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 28px; padding: 16px 0; border-bottom: 1px solid var(--hair2); }
+  .group { display: flex; align-items: center; gap: 8px; }
+  .label { font: 600 11px/1 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin-right: 4px; }
+  button { font: 500 13px/1 var(--sans); color: var(--text); background: transparent; border: 1px solid var(--hair);
+    border-radius: 999px; padding: 8px 14px; cursor: pointer; transition: border-color .2s, background .2s, color .2s; }
+  button:hover { border-color: #3a3f4a; }
+  button.solid { background: var(--text); color: var(--bg); border-color: var(--text); }
+  button.solid:hover { background: #fff; }
+  .seg { display: inline-flex; border: 1px solid var(--hair); border-radius: 999px; padding: 2px; }
+  .seg button { border: 0; padding: 6px 12px; color: var(--muted); }
+  .seg button.on { background: #232730; color: var(--text); }
+  .range { display: flex; align-items: center; gap: 10px; }
+  .range span.v { font: 12px var(--mono); color: var(--text); min-width: 40px; text-align: left; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 120px; height: 18px; background: transparent; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--hair); border-radius: 2px; }
+  input[type=range]::-moz-range-track { height: 2px; background: var(--hair); border-radius: 2px; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--text); margin-top: -5px; }
+  input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--text); }
+  .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; user-select: none; }
+  .toggle input { accent-color: var(--text); }
+
+  .now { display: grid; grid-template-columns: 1fr auto; gap: 40px; padding: 28px 0 8px; align-items: start; }
+  @media (max-width: 760px) { .now { grid-template-columns: 1fr; gap: 22px; } h1 { font-size: 32px; } canvas { height: 360px; } }
+  .current { font: 400 21px/1.45 var(--serif); min-height: 62px; }
+  .history { list-style: none; margin: 12px 0 0; padding: 0; color: var(--faint); font-size: 13.5px; }
+  .history li { padding: 3px 0; }
+  .stats { display: grid; grid-template-columns: repeat(4, auto); gap: 4px 28px; }
+  .stat .v { font: 500 22px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  .key { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 18px; font-size: 12.5px; color: var(--muted); max-width: 380px; }
+  .key i { display: inline-block; width: 14px; height: 8px; border-radius: 2px; border: 1px solid; margin-right: 7px; }
+
+  section { margin-top: 80px; }
+  section h2 { font: 400 28px/1.2 var(--serif); margin: 10px 0 8px; }
+  section > p.intro { color: var(--muted); max-width: 640px; margin: 0 0 28px; }
+  .topics { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; }
+  @media (max-width: 760px) { .topics { grid-template-columns: 1fr; } }
+  .topic { padding: 22px 0 22px 18px; border-top: 1px solid var(--hair2); position: relative; }
+  .topic::before { content: ""; position: absolute; left: 0; top: 24px; bottom: 24px; width: 2px; background: var(--hair); transition: background .5s; }
+  .topic.active::before { background: var(--win); }
+  .topic .n { font: 12px var(--mono); color: var(--faint); }
+  .topic h3 { font: 600 16px/1.3 var(--sans); margin: 6px 0 8px; }
+  .topic p { margin: 0 0 8px; color: #b7b4ad; font-size: 14.5px; }
+  .topic p.watch { color: var(--muted); font-size: 13px; margin: 0; }
+
+  .race-row { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: center; margin-top: 16px; }
+  @media (max-width: 600px) { .race-row { grid-template-columns: 1fr; gap: 6px; } }
+  .race-row .name { font-size: 14px; }
+  .race-row .name small { display: block; color: var(--muted); font-size: 12px; }
+  .track { height: 6px; background: var(--hair2); border-radius: 3px; overflow: hidden; }
+  .fill { height: 100%; width: 0; border-radius: 3px; transition: width 1.2s cubic-bezier(.2,.8,.2,1); }
+  .verdict { margin-top: 24px; font: 400 19px/1.4 var(--serif); }
+
+  footer { margin-top: 88px; padding-top: 20px; border-top: 1px solid var(--hair2); color: var(--faint); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">RUDP &middot; interactive simulation</div>
+  <h1>Reliable transport over an unreliable network</h1>
+  <p class="lede">A sender transfers a 40-packet file to a receiver across a network that loses and damages packets.
+    The protocol recovers from every failure. Slow it down to follow each packet, or click a packet in flight to break it yourself.</p>
+
+  <div class="stage">
+    <canvas id="cv" aria-label="Simulation of packets travelling between a sender and a receiver"></canvas>
+    <div class="done" id="done"><div>
+      <h2>Transfer complete</h2>
+      <p id="doneText"></p>
+      <button class="solid" id="again">Run again</button>
+    </div></div>
+  </div>
+
+  <div class="bar">
+    <div class="group">
+      <button class="solid" id="play">Pause</button>
+      <button id="step" title="Advance to the next event">Step</button>
+      <button id="reset">Restart</button>
+    </div>
+    <div class="range"><span class="label">Speed</span><input type="range" id="speed" min="0.1" max="2" step="0.05" aria-label="Speed"><span class="v" id="speedV"></span></div>
+    <div class="group"><span class="label">Mode</span>
+      <div class="seg" id="modes">
+        <button data-preset="saw">Stop-and-wait</button>
+        <button data-preset="sr">Selective repeat</button>
+        <button data-preset="rough">Rough network</button>
+      </div>
+    </div>
+  </div>
+  <div class="bar">
+    <div class="range"><span class="label">Loss</span><input type="range" id="loss" min="0" max="40" step="1" aria-label="Packet loss"><span class="v" id="lossV"></span></div>
+    <div class="range"><span class="label">Corruption</span><input type="range" id="corrupt" min="0" max="20" step="1" aria-label="Corruption"><span class="v" id="corruptV"></span></div>
+    <div class="range"><span class="label">Window</span><input type="range" id="win" min="1" max="16" step="1" aria-label="Window size"><span class="v" id="winV"></span></div>
+    <label class="toggle"><input type="checkbox" id="fast"> Fast retransmit</label>
+    <div class="group"><span class="label">Click a packet to</span>
+      <div class="seg"><button id="toolDrop" class="on">Drop</button><button id="toolCorrupt">Corrupt</button></div>
+    </div>
+  </div>
+
+  <div class="now">
+    <div>
+      <div class="current" id="current" aria-live="polite"></div>
+      <ol class="history" id="history"></ol>
+    </div>
+    <div>
+      <div class="stats">
+        <div class="stat"><div class="v" id="sDel">0/40</div><div class="k">delivered</div></div>
+        <div class="stat"><div class="v" id="sSent">0</div><div class="k">sent</div></div>
+        <div class="stat"><div class="v" id="sRetx">0</div><div class="k">resent</div></div>
+        <div class="stat"><div class="v" id="sRto">-</div><div class="k">timeout</div></div>
+      </div>
+      <div class="key">
+        <span><i style="border-color:var(--data);background:rgba(122,162,247,.18)"></i>data</span>
+        <span><i style="border-color:var(--ack);background:rgba(158,206,106,.18)"></i>acknowledgement</span>
+        <span><i style="border-color:var(--retx);background:rgba(224,175,104,.18)"></i>resent after timeout</span>
+        <span><i style="border-color:var(--fast);background:rgba(187,154,247,.18)"></i>fast retransmit</span>
+        <span><i style="border-color:var(--bad);background:rgba(247,118,142,.18)"></i>damaged</span>
+        <span><i style="border-color:var(--buf);background:rgba(125,207,255,.18)"></i>stored out of order</span>
+      </div>
+    </div>
+  </div>
+
+  <section>
+    <div class="eyebrow">How it works</div>
+    <h2>Six ideas that make UDP reliable</h2>
+    <p class="intro">UDP sends packets and makes no promises about them. Each idea below handles one way that can go wrong.
+      While the simulation runs, the idea currently at work is marked on the left.</p>
+    <div class="topics">
+      <div class="topic" data-c="handshake">
+        <div class="n">01</div><h3>Handshake</h3>
+        <p>Before any data moves, the sender sends a SYN packet carrying the file size and the window size. The receiver replies with SYN-ACK, and only then does the transfer begin. At the end, FIN and FIN-ACK close the connection the same way.</p>
+        <p class="watch">In the simulation: the violet packets at the start and the end. If one is lost, it is sent again after a timeout.</p>
+      </div>
+      <div class="topic" data-c="crc">
+        <div class="n">02</div><h3>CRC-32 checksum</h3>
+        <p>Every packet carries a 32-bit checksum computed over its header and data. The receiving side recomputes it. If even one bit changed in transit, the two values differ and the packet is discarded, exactly as if it had been lost.</p>
+        <p class="watch">In the simulation: damaged packets turn red, are struck through, and are rejected on arrival.</p>
+      </div>
+      <div class="topic" data-c="ack">
+        <div class="n">03</div><h3>Acknowledgements</h3>
+        <p>The receiver sends an ACK for every valid data packet, naming its sequence number. ACKs can be lost too. When that happens the sender eventually resends the packet, and the receiver, recognising a packet it already has, simply acknowledges it again.</p>
+        <p class="watch">In the simulation: green packets travelling back along the lower line.</p>
+      </div>
+      <div class="topic" data-c="window">
+        <div class="n">04</div><h3>Selective-repeat sliding window</h3>
+        <p>Waiting for each ACK before sending the next packet spends nearly all the time waiting on the round trip. Instead, the sender keeps up to <em>window</em> packets in flight at once. The receiver stores packets that arrive early and writes them to the file once the gap before them is filled, so only the missing packets are ever resent.</p>
+        <p class="watch">In the simulation: the outlined block in the top strip is the sender's window. Light blue cells in the bottom strip are packets stored while the receiver waits for a gap to fill.</p>
+      </div>
+      <div class="topic" data-c="rto">
+        <div class="n">05</div><h3>Adaptive timeout</h3>
+        <p>If no ACK arrives within the retransmission timeout, the packet is sent again. The timeout is not fixed: it tracks a smoothed average of measured round-trip times plus four times their variation (RFC 6298). After each timeout it doubles. Round trips of resent packets are never measured, because it is unclear which copy an ACK belongs to (Karn's algorithm).</p>
+        <p class="watch">In the simulation: amber packets, and the timeout value shown beside the sender.</p>
+      </div>
+      <div class="topic" data-c="fast">
+        <div class="n">06</div><h3>Fast retransmit</h3>
+        <p>Waiting for a timer is slow. If three packets sent after packet <em>n</em> have been acknowledged while <em>n</em> has not, <em>n</em> was almost certainly lost, so it is resent at once. This single rule is what keeps throughput high on a lossy network.</p>
+        <p class="watch">In the simulation: violet data packets. Switch it off and compare how long the transfer takes.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Comparison</div>
+    <h2>Stop-and-wait against selective repeat</h2>
+    <p class="intro">Both strategies send the same 100 packets over a network with your current loss and corruption settings.</p>
+    <button class="solid" id="raceBtn">Run the comparison</button>
+    <div id="raceOut" style="display:none">
+      <div class="race-row"><div class="name">Stop-and-wait<small id="rA"></small></div><div class="track"><div class="fill" id="fA" style="background:var(--muted)"></div></div></div>
+      <div class="race-row"><div class="name">Selective repeat<small id="rB"></small></div><div class="track"><div class="fill" id="fB" style="background:var(--text)"></div></div></div>
+      <div class="verdict" id="verdict"></div>
+    </div>
+  </section>
+
+  <footer>
+    A simulation of <a href="https://github.com/anh1410/RUDP">RUDP</a>, a file transfer protocol written in C with POSIX sockets and pthreads.
+    Time is stretched so individual packets can be followed. By Anagha Katla.
+  </footer>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* ---------------- protocol engine (mirrors sender.c and receiver.c) ---------------- */
+class Sim {
+  constructor(o) {
+    Object.assign(this, { N: 40, W: 8, loss: 0.1, corrupt: 0.02, L: 700, gap: 110, fast: true, seed: 1 }, o);
+    this.rand = mulberry32(this.seed);
+    this.t = 0; this.phase = "handshake"; this.pk = []; this.idc = 0;
+    this.base = 1; this.next = 1; this.slots = {}; this.lastSend = -1e9;
+    this.minRto = 2 * this.L + 200; this.maxRto = 6 * this.L;
+    this.srtt = null; this.rttvar = 0; this.rto = Math.max(3 * this.L, this.minRto);
+    this.ctrlSentAt = null; this.expected = 1; this.have = new Set();
+    this.st = { sent: 0, retx: 0, fast: 0, timeouts: 0, lost: 0, crc: 0, reacks: 0 };
+    this.listeners = []; this.doneT = null;
+  }
+  on(fn) { this.listeners.push(fn); }
+  emit(type, data) { for (const fn of this.listeners) fn(type, data); }
+
+  send(kind, seq, dir, extra = {}) {
+    const p = { id: ++this.idc, kind, seq, dir, t0: this.t, dropAt: null, corrupt: false, ...extra };
+    if (this.rand() < this.loss) p.dropAt = 0.2 + this.rand() * 0.6;
+    else if (this.rand() < this.corrupt) p.corrupt = true;
+    this.pk.push(p);
+    if (kind === "DATA") this.st.sent++;
+    return p;
+  }
+
+  sample(r) { // RFC 6298
+    if (this.srtt === null) { this.srtt = r; this.rttvar = r / 2; }
+    else { this.rttvar = 0.75 * this.rttvar + 0.25 * Math.abs(this.srtt - r); this.srtt = 0.875 * this.srtt + 0.125 * r; }
+    this.rto = Math.min(this.maxRto, Math.max(this.minRto, this.srtt + 4 * this.rttvar));
+  }
+
+  retransmit(s, why) {
+    const sl = this.slots[s];
+    sl.sentAt = this.t; sl.retx = true; sl.skipped = 0;
+    this.st.retx++; if (why === "fast") this.st.fast++;
+    this.send("DATA", s, 1, { retx: true, why });
+    this.emit(why, { seq: s, rto: this.rto });
+  }
+
+  zap(p, mode) {
+    if (p.dead || p.arrived) return;
+    if (mode === "drop") p.dropAt = Math.max(0, (this.t - p.t0) / this.L);
+    else p.corrupt = true;
+  }
+
+  step(dt) {
+    this.t += dt;
+    const t = this.t;
+    for (const p of this.pk) {
+      if (p.dead || p.arrived) continue;
+      const pr = (t - p.t0) / this.L;
+      if (p.dropAt !== null && pr >= p.dropAt) {
+        p.dead = true; p.deadT = t; p.deadPr = p.dropAt; this.st.lost++;
+        this.emit("lost", p); continue;
+      }
+      if (pr >= 1) { p.arrived = true; this.arrive(p); }
+    }
+    this.pk = this.pk.filter((p) => !p.arrived && !(p.dead && t - p.deadT > 900));
+
+    if (this.phase === "handshake" || this.phase === "fin") {
+      if (this.ctrlSentAt === null || t - this.ctrlSentAt > this.rto) {
+        const kind = this.phase === "handshake" ? "SYN" : "FIN";
+        if (this.ctrlSentAt !== null) { this.rto = Math.min(this.rto * 2, this.maxRto); this.emit("ctrlTimeout", kind); }
+        this.send(kind, 0, 1); this.ctrlSentAt = t;
+      }
+    } else if (this.phase === "data") {
+      for (let s = this.base; s < this.next; s++) {
+        const sl = this.slots[s];
+        if (!sl.acked && t - sl.sentAt > this.rto) {
+          this.st.timeouts++;
+          this.rto = Math.min(this.rto * 2, this.maxRto);
+          this.retransmit(s, "timeout");
+        }
+      }
+      if (t - this.lastSend >= this.gap && this.next < this.base + this.W && this.next <= this.N) {
+        const s = this.next++;
+        this.slots[s] = { sentAt: t, acked: false, retx: false, skipped: 0 };
+        this.send("DATA", s, 1); this.lastSend = t;
+      }
+      if (this.base > this.N) { this.phase = "fin"; this.ctrlSentAt = null; this.emit("allAcked"); }
+    }
+  }
+
+  arrive(p) {
+    if (p.dir === 1) {
+      if (p.corrupt) { this.st.crc++; this.emit("crc", p); return; }
+      if (p.kind === "SYN") { this.send("SYNACK", 0, -1); this.emit("syn"); return; }
+      if (p.kind === "FIN") { this.send("FINACK", 0, -1); return; }
+      const s = p.seq;
+      if (s < this.expected || this.have.has(s)) { this.st.reacks++; this.send("ACK", s, -1, { re: true }); this.emit("reack", p); return; }
+      if (s >= this.expected + this.W) { this.emit("outside", p); return; }
+      this.have.add(s); this.send("ACK", s, -1);
+      const inOrder = s === this.expected;
+      while (this.have.has(this.expected)) { this.have.delete(this.expected); this.expected++; }
+      this.emit(inOrder ? "delivered" : "buffered", p);
+    } else {
+      if (p.corrupt) { this.st.crc++; this.emit("crc", p); return; }
+      if (p.kind === "SYNACK") { if (this.phase === "handshake") { this.phase = "data"; this.ctrlSentAt = null; this.emit("connected"); } return; }
+      if (p.kind === "FINACK") { if (this.phase === "fin") { this.phase = "done"; this.doneT = this.t; this.emit("done"); } return; }
+      const a = p.seq, sl = this.slots[a];
+      if (!sl || sl.acked || a < this.base) return;
+      sl.acked = true;
+      if (!sl.retx) this.sample(this.t - sl.sentAt);
+      if (this.fast) {
+        for (let q = this.base; q < this.next; q++) {
+          const o = this.slots[q];
+          if (!o.acked && sl.sentAt > o.sentAt && ++o.skipped === 3) this.retransmit(q, "fast");
+        }
+      }
+      while (this.base < this.next && this.slots[this.base].acked) this.base++;
+      this.emit("ack", p);
+    }
+  }
+}
+
+/* ---------------- state ---------------- */
+const cfg = { loss: 0.1, corrupt: 0.03, W: 8, fast: true, speed: 0.6, mode: "sr" };
+let sim, running = true, tool = "drop", popups = [], hitboxes = [];
+const cv = $("#cv"), ctx = cv.getContext("2d");
+let cw = 0, ch = 0;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  cw = cv.clientWidth; ch = cv.clientHeight;
+  cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+const C = { text: "#e8e6e1", muted: "#8a8f98", faint: "#5b616b", hair: "#262a33", hair2: "#1d2027",
+  data: "#7aa2f7", ack: "#9ece6a", retx: "#e0af68", fast: "#bb9af7", bad: "#f7768e", buf: "#7dcfff", win: "#e0af68" };
+const MONO = 'ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace';
+const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+function geo() {
+  const nodeW = Math.min(132, Math.max(96, cw * 0.15));
+  return {
+    nodeW, laneA: nodeW + 28, laneB: cw - nodeW - 28,
+    dataY: ch * 0.44, ackY: ch * 0.60, nodeTop: ch * 0.29, nodeH: ch * 0.42,
+    topY: 46, botY: ch - 38,
+  };
+}
+
+function newSim() {
+  sim = new Sim({ loss: cfg.loss, corrupt: cfg.corrupt, W: cfg.W, fast: cfg.fast, seed: (Math.random() * 1e9) | 0 });
+  sim.on(onEvent);
+  popups = []; currentText = "";
+  $("#done").classList.remove("show");
+  $("#history").innerHTML = "";
+  say("The sender opens the connection with a SYN packet.");
+}
+
+/* ---------------- narration ---------------- */
+let currentText = "", saidCount = 0;
+function say(text) {
+  saidCount++;
+  if (currentText && currentText !== text) {
+    const li = document.createElement("li"); li.textContent = currentText;
+    const ol = $("#history"); ol.prepend(li);
+    while (ol.children.length > 3) ol.lastChild.remove();
+  }
+  currentText = text; $("#current").textContent = text;
+}
+let topicTimer;
+function mark(c) {
+  document.querySelectorAll(".topic").forEach((el) => el.classList.toggle("active", el.dataset.c === c));
+  clearTimeout(topicTimer);
+  topicTimer = setTimeout(() => document.querySelectorAll(".topic").forEach((el) => el.classList.remove("active")), 2500);
+}
+function pos(p, pr) {
+  const g = geo();
+  const x = p.dir === 1 ? g.laneA + (g.laneB - g.laneA) * pr : g.laneB - (g.laneB - g.laneA) * pr;
+  return { x, y: p.dir === 1 ? g.dataY : g.ackY };
+}
+function popup(x, y, text, color) {
+  const now = performance.now();
+  while (popups.some((u) => now - u.t0 < 1200 && Math.abs(u.x - x) < 110 && Math.abs(u.y - y) < 14)) y -= 16;
+  popups.push({ x, y, text, color, t0: now });
+}
+const what = (p) => p.kind === "DATA" ? `Packet ${p.seq}` : p.kind === "ACK" ? `The ACK for packet ${p.seq}` :
+  p.kind === "SYNACK" ? "SYN-ACK" : p.kind === "FINACK" ? "FIN-ACK" : p.kind;
+
+function onEvent(type, d) {
+  const g = geo();
+  switch (type) {
+    case "lost": {
+      const q = pos(d, d.deadPr);
+      popup(q.x, q.y - 20, "lost", C.bad);
+      say(d.kind === "ACK"
+        ? `The ACK for packet ${d.seq} was lost. The sender cannot tell that packet ${d.seq} arrived.`
+        : `${what(d)} was lost in the network. Nothing reports the loss; the sender has to notice it.`);
+      break;
+    }
+    case "crc":
+      popup(d.dir === 1 ? g.laneB - 30 : g.laneA + 30, (d.dir === 1 ? g.dataY : g.ackY) - 20, "checksum failed", C.bad);
+      say(`${what(d)} arrived damaged. Its checksum did not match, so it was discarded.`);
+      mark("crc"); break;
+    case "fast":
+      popup(g.laneA + 50, g.dataY - 22, `fast retransmit ${d.seq}`, C.fast);
+      say(`Three packets sent after packet ${d.seq} were acknowledged, but packet ${d.seq} was not. It is resent immediately.`);
+      mark("fast"); break;
+    case "timeout":
+      popup(g.laneA + 50, g.dataY - 22, `timeout ${d.seq}`, C.retx);
+      say(`No ACK for packet ${d.seq} arrived in time. It is resent, and the timeout doubles to ${(d.rto / 1000).toFixed(1)} s.`);
+      mark("rto"); break;
+    case "buffered":
+      popup(g.laneB - 40, g.dataY - 20, `stored ${d.seq}`, C.buf);
+      say(`Packet ${d.seq} arrived ahead of packet ${sim.expected}. The receiver stores it until the gap is filled.`);
+      mark("window"); break;
+    case "reack":
+      say(`Packet ${d.seq} arrived a second time, so its first ACK must have been lost. The receiver acknowledges it again.`);
+      mark("ack"); break;
+    case "delivered":
+      if (sim.expected > d.seq + 1) { say(`Packet ${d.seq} filled the gap, so the stored packets up to ${sim.expected - 1} are written to the file.`); mark("window"); }
+      break;
+    case "syn": mark("handshake"); break;
+    case "connected":
+      say(`SYN-ACK received. The connection is open and data starts to flow, ${sim.W === 1 ? "one packet at a time" : "up to " + sim.W + " packets at a time"}.`);
+      mark("handshake"); break;
+    case "ctrlTimeout":
+      say(`No reply to ${d}, so it is sent again.`); mark("rto"); break;
+    case "allAcked":
+      say("Every packet has been acknowledged. The sender closes the connection with FIN."); mark("handshake"); break;
+    case "done": finish(); break;
+  }
+}
+
+function finish() {
+  const s = sim.st;
+  $("#doneText").textContent =
+    `All ${sim.N} packets arrived in order in ${(sim.doneT / 1000).toFixed(1)} s, despite ${s.lost} lost and ${s.crc} damaged packets along the way. ` +
+    `${s.retx} packets were resent.`;
+  $("#done").classList.add("show");
+  say("FIN-ACK received. The file arrived complete and intact.");
+}
+
+/* ---------------- drawing ---------------- */
+function rr(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function alpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function caps(text, x, y, align = "left", color = C.faint) {
+  ctx.font = `600 10px ${SANS}`; ctx.fillStyle = color; ctx.textAlign = align;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = "1.6px";
+  ctx.fillText(text.toUpperCase(), x, y);
+  if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+  ctx.textAlign = "left";
+}
+
+function drawStrips(g) {
+  const n = sim.N, cell = cw / n, h = 8;
+  caps("Sender", 0, g.topY - 16);
+  caps("Receiver", 0, g.botY - 16);
+  for (let s = 1; s <= n; s++) {
+    const x = (s - 1) * cell;
+    const sl = sim.slots[s];
+    let c = C.hair2;
+    if (sl) c = sl.acked ? alpha(C.ack, .7) : sl.retx ? C.retx : C.data;
+    ctx.fillStyle = c; rr(x + 1.5, g.topY, cell - 3, h, 2); ctx.fill();
+    let r = C.hair2;
+    if (s < sim.expected) r = alpha(C.ack, .7); else if (sim.have.has(s)) r = C.buf;
+    ctx.fillStyle = r; rr(x + 1.5, g.botY, cell - 3, h, 2); ctx.fill();
+  }
+  if (sim.phase === "data" || sim.phase === "handshake") {
+    const b = Math.min(sim.base, n), e = Math.min(sim.base + sim.W - 1, n);
+    const x0 = (b - 1) * cell, x1 = e * cell;
+    ctx.strokeStyle = C.win; ctx.lineWidth = 1; rr(x0 + .5, g.topY - 5.5, x1 - x0 - 1, h + 11, 4); ctx.stroke();
+    caps(`window ${sim.W}`, Math.min(x0 + 2, cw - 80), g.topY + h + 18, "left", C.win);
+    const ex = Math.min(sim.expected, n), rx0 = (ex - 1) * cell, rx1 = Math.min(ex + sim.W - 1, n) * cell;
+    ctx.strokeStyle = alpha(C.win, .35); ctx.setLineDash([3, 3]); rr(rx0 + .5, g.botY - 5.5, rx1 - rx0 - 1, h + 11, 4); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const phase = { handshake: "Opening connection", data: "Transferring data", fin: "Closing connection", done: "Complete" }[sim.phase];
+  caps(phase + (running ? "" : "   paused"), cw, g.topY - 16, "right", C.muted);
+}
+
+function drawNodes(g) {
+  const rcvDone = sim.expected > sim.N;
+  const nodes = [
+    { x: 0, title: "Sender", rows: sim.phase === "done" ? [["status", "done"]] :
+      [["next", Math.min(sim.next, sim.N)], ["oldest", Math.min(sim.base, sim.N)], ["timeout", (sim.rto / 1000).toFixed(1) + "s"]] },
+    { x: cw - g.nodeW, title: "Receiver", rows: rcvDone ? [["written", `${sim.N}/${sim.N}`]] :
+      [["waiting for", sim.expected], ["stored", sim.have.size], ["written", `${sim.expected - 1}/${sim.N}`]] },
+  ];
+  for (const n of nodes) {
+    ctx.strokeStyle = C.hair; ctx.lineWidth = 1; rr(n.x + .5, g.nodeTop + .5, g.nodeW - 1, g.nodeH, 8); ctx.stroke();
+    caps(n.title, n.x + 14, g.nodeTop + 24, "left", C.text);
+    n.rows.forEach(([k, v], i) => {
+      const y = g.nodeTop + 50 + i * 22;
+      ctx.font = `11px ${SANS}`; ctx.fillStyle = C.faint; ctx.fillText(k, n.x + 14, y);
+      ctx.font = `12px ${MONO}`; ctx.fillStyle = C.text; ctx.textAlign = "right"; ctx.fillText(String(v), n.x + g.nodeW - 14, y); ctx.textAlign = "left";
+    });
+  }
+}
+
+function drawLanes(g) {
+  ctx.strokeStyle = C.hair2; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(g.laneA, g.dataY + .5); ctx.lineTo(g.laneB, g.dataY + .5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(g.laneA, g.ackY + .5); ctx.lineTo(g.laneB, g.ackY + .5); ctx.stroke();
+  caps("data", g.laneA, g.dataY + 24);
+  caps("acknowledgements", g.laneB, g.ackY + 26, "right");
+}
+
+function drawPackets(g) {
+  hitboxes = [];
+  for (const p of sim.pk) {
+    const isAck = p.kind === "ACK", isCtrl = !isAck && p.kind !== "DATA";
+    const w = isCtrl ? 60 : 34, h = 18;
+    let c = isAck ? C.ack : isCtrl ? C.fast : p.why === "fast" ? C.fast : p.retx ? C.retx : C.data;
+    if (p.corrupt) c = C.bad;
+    if (p.dead) {
+      const age = Math.min(1, (sim.t - p.deadT) / 900), q = pos(p, p.deadPr), s = 1 - age * 0.4;
+      ctx.globalAlpha = 1 - age;
+      ctx.strokeStyle = C.bad; ctx.lineWidth = 1;
+      rr(q.x - (w * s) / 2, q.y - (h * s) / 2, w * s, h * s, 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(q.x - 4, q.y - 4); ctx.lineTo(q.x + 4, q.y + 4); ctx.moveTo(q.x + 4, q.y - 4); ctx.lineTo(q.x - 4, q.y + 4); ctx.stroke();
+      ctx.globalAlpha = 1; continue;
+    }
+    const pr = Math.min(1, (sim.t - p.t0) / sim.L), q = pos(p, pr);
+    const x = q.x - w / 2, y = q.y - h / 2;
+    ctx.fillStyle = alpha(c, .16); rr(x, y, w, h, 4); ctx.fill();
+    ctx.strokeStyle = c; ctx.lineWidth = 1; rr(x + .5, y + .5, w - 1, h - 1, 4); ctx.stroke();
+    ctx.font = `11px ${MONO}`; ctx.fillStyle = c; ctx.textAlign = "center";
+    const label = p.kind === "SYNACK" ? "SYN-ACK" : p.kind === "FINACK" ? "FIN-ACK" : isCtrl ? p.kind : String(p.seq);
+    ctx.fillText(label, q.x, y + h / 2 + 4); ctx.textAlign = "left";
+    if (p.corrupt) { ctx.strokeStyle = C.bad; ctx.beginPath(); ctx.moveTo(x + 5, y + h / 2 + .5); ctx.lineTo(x + w - 5, y + h / 2 + .5); ctx.stroke(); }
+    hitboxes.push({ p, x: x - 8, y: y - 10, w: w + 16, h: h + 20 });
+  }
+}
+
+function drawPopups(now) {
+  popups = popups.filter((u) => now - u.t0 < 1800);
+  ctx.font = `11px ${SANS}`; ctx.textAlign = "center";
+  for (const u of popups) {
+    const a = (now - u.t0) / 1800;
+    ctx.globalAlpha = a < 0.7 ? 1 : 1 - (a - 0.7) / 0.3; ctx.fillStyle = u.color;
+    ctx.fillText(u.text, u.x, u.y - (reduceMotion ? 0 : a * 12));
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = "left";
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+function advance(ms) { let left = ms; while (left > 0 && sim.phase !== "done") { const d = Math.min(8, left); sim.step(d); left -= d; } }
+function frame(now) {
+  const real = Math.min(50, now - last); last = now;
+  if (running && sim.phase !== "done") advance(real * cfg.speed);
+  ctx.clearRect(0, 0, cw, ch);
+  const g = geo();
+  drawStrips(g); drawLanes(g); drawNodes(g); drawPackets(g); drawPopups(now);
+  updateStats();
+  requestAnimationFrame(frame);
+}
+
+function updateStats() {
+  $("#sDel").textContent = `${sim.expected - 1}/${sim.N}`;
+  $("#sSent").textContent = sim.st.sent;
+  $("#sRetx").textContent = sim.st.retx;
+  $("#sRto").textContent = (sim.rto / 1000).toFixed(1) + "s";
+}
+
+/* ---------------- interaction ---------------- */
+function pick(e) {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  for (let i = hitboxes.length - 1; i >= 0; i--) {
+    const b = hitboxes[i];
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+  }
+  return null;
+}
+cv.addEventListener("pointermove", (e) => { cv.style.cursor = pick(e) ? "pointer" : "default"; });
+cv.addEventListener("pointerdown", (e) => {
+  const b = pick(e); if (!b) return;
+  const p = b.p; if (p.corrupt && tool === "corrupt") return;
+  sim.zap(p, tool);
+  popup(b.x + b.w / 2, b.y - 2, tool === "drop" ? "dropped by you" : "damaged by you", tool === "drop" ? C.bad : C.retx);
+  if (tool === "corrupt") say(`You flipped a bit in ${what(p).toLowerCase().replace(/^the ack/, "the ACK")}. Watch the checksum catch it.`);
+});
+
+function setTool(t) { tool = t; $("#toolDrop").classList.toggle("on", t === "drop"); $("#toolCorrupt").classList.toggle("on", t === "corrupt"); }
+$("#toolDrop").onclick = () => setTool("drop");
+$("#toolCorrupt").onclick = () => setTool("corrupt");
+
+function setRunning(v) { running = v; $("#play").textContent = v ? "Pause" : "Play"; }
+$("#play").onclick = () => setRunning(!running);
+$("#reset").onclick = () => { newSim(); setRunning(true); };
+$("#again").onclick = () => { newSim(); setRunning(true); };
+$("#step").onclick = () => { // run until the next thing worth explaining
+  setRunning(false);
+  const before = saidCount; let guard = 0;
+  while (sim.phase !== "done" && saidCount === before && guard++ < 3000) advance(10);
+};
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !["INPUT", "BUTTON"].includes(e.target.tagName)) { e.preventDefault(); setRunning(!running); }
+});
+
+function syncInputs() {
+  $("#loss").value = Math.round(cfg.loss * 100); $("#lossV").textContent = Math.round(cfg.loss * 100) + "%";
+  $("#corrupt").value = Math.round(cfg.corrupt * 100); $("#corruptV").textContent = Math.round(cfg.corrupt * 100) + "%";
+  $("#win").value = cfg.W; $("#winV").textContent = cfg.W;
+  $("#speed").value = cfg.speed; $("#speedV").textContent = (+cfg.speed).toFixed(2) + "x";
+  $("#fast").checked = cfg.fast;
+  document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.preset === cfg.mode));
+}
+$("#loss").oninput = (e) => { cfg.loss = e.target.value / 100; sim.loss = cfg.loss; cfg.mode = null; syncInputs(); };
+$("#corrupt").oninput = (e) => { cfg.corrupt = e.target.value / 100; sim.corrupt = cfg.corrupt; cfg.mode = null; syncInputs(); };
+$("#speed").oninput = (e) => { cfg.speed = +e.target.value; syncInputs(); };
+$("#win").oninput = (e) => { $("#winV").textContent = e.target.value; };
+$("#win").onchange = (e) => { cfg.W = +e.target.value; cfg.mode = null; syncInputs(); newSim(); setRunning(true); };
+$("#fast").onchange = (e) => { cfg.fast = e.target.checked; cfg.mode = null; syncInputs(); newSim(); setRunning(true); };
+
+const presets = {
+  saw: { W: 1, fast: false, loss: 0.1, corrupt: 0.02 },
+  sr: { W: 8, fast: true, loss: 0.1, corrupt: 0.03 },
+  rough: { W: 10, fast: true, loss: 0.25, corrupt: 0.08 },
+};
+document.querySelectorAll("[data-preset]").forEach((b) => b.onclick = () => {
+  Object.assign(cfg, presets[b.dataset.preset], { mode: b.dataset.preset }); syncInputs(); newSim(); setRunning(true);
+});
+
+/* ---------------- comparison ---------------- */
+function headless(o) {
+  const s = new Sim(o); let guard = 0;
+  while (s.phase !== "done" && guard++ < 3e5) s.step(10);
+  return s;
+}
+$("#raceBtn").onclick = () => {
+  const seed = (Math.random() * 1e9) | 0, W = Math.max(2, cfg.W);
+  const base = { N: 100, loss: cfg.loss, corrupt: cfg.corrupt, seed };
+  const a = headless({ ...base, W: 1, fast: false });
+  const b = headless({ ...base, W, fast: true });
+  const max = Math.max(a.t, b.t);
+  $("#raceOut").style.display = "block";
+  $("#rA").textContent = `window 1, timeouts only: ${(a.t / 1000).toFixed(1)} s, ${a.st.retx} resent`;
+  $("#rB").textContent = `window ${W}, fast retransmit: ${(b.t / 1000).toFixed(1)} s, ${b.st.retx} resent`;
+  const A = $("#fA"), B = $("#fB");
+  A.style.width = B.style.width = "0";
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    A.style.width = Math.max(2, (a.t / max) * 100) + "%";
+    B.style.width = Math.max(2, (b.t / max) * 100) + "%";
+  }));
+  $("#verdict").textContent = `Selective repeat finished ${(a.t / b.t).toFixed(1)} times faster at ${Math.round(cfg.loss * 100)}% loss and ${Math.round(cfg.corrupt * 100)}% corruption.`;
+};
+
+/* ---------------- start ---------------- */
+resize(); syncInputs(); newSim(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
